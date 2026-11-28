@@ -835,6 +835,32 @@ class WebGuiHandler(BaseHTTPRequestHandler):
             self._handle_job_file_action(route_path, "reveal-latest-file", payload)
             return
 
+        if route_path == "/api/auth/import-cookies":
+            settings = self.server.settings_store.load()
+            cookies_text = payload.get("cookies_text")
+            if not isinstance(cookies_text, str) or not cookies_text.strip():
+                self._send_json(
+                    {"error": "请选择包含 media-user-token 的 cookies.txt 文件。"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+            try:
+                session = self.server.auth_manager.import_from_netscape_cookies(
+                    cookies_text,
+                    language=self._resolve_request_language(payload, settings),
+                )
+            except Exception as exc:
+                category = _classify_error(exc)
+                if "元数据语言格式无效" in str(exc):
+                    category = "settings"
+                self._send_json(
+                    {"error": add_network_guidance(str(exc), category), "category": category},
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+            self._send_json({"session": session.__dict__})
+            return
+
         if route_path == "/api/auth/import-browser":
             settings = self.server.settings_store.load()
             if not settings.browser_import_enabled:
@@ -2789,7 +2815,10 @@ INDEX_HTML = """<!doctype html>
                 <option value="firefox">Firefox</option>
               </select>
               <button class="btn" id="setup-browser-import-btn">导入浏览器登录态</button>
+              <button class="btn" id="setup-cookies-import-btn">导入 cookies.txt</button>
+              <input type="file" id="setup-cookies-file-input" accept=".txt,text/plain" hidden />
             </div>
+            <div class="muted">浏览器导入失败时，请在“系统设置 > 隐私与安全性 > 文件与文件夹”中允许本应用访问其他 App 的数据，或改用 cookies.txt 导入。</div>
             <div class="setup-status" id="setup-login-status">未检测到可用会话。</div>
           </div>
           <div class="setup-complete">
@@ -2934,7 +2963,10 @@ INDEX_HTML = """<!doctype html>
                     <option value="firefox">Firefox</option>
                   </select>
                   <button class="btn" id="browser-import-btn">导入浏览器登录态</button>
+                  <button class="btn" id="cookies-import-btn">导入 cookies.txt</button>
+                  <input type="file" id="cookies-file-input" accept=".txt,text/plain" hidden />
                 </div>
+                <div class="muted">浏览器导入失败时，请在“系统设置 > 隐私与安全性 > 文件与文件夹”中允许本应用访问其他 App 的数据，或改用 cookies.txt 导入。</div>
               </div>
             </article>
 
@@ -3013,7 +3045,7 @@ INDEX_HTML = """<!doctype html>
             <button class="btn danger" id="logout-btn">退出登录</button>
           </div>
           <div class="card-body grid">
-            <p class="lead" id="account-login-copy">支持浏览器辅助登录和浏览器导入，登录状态保存在本机和 Keychain。</p>
+            <p class="lead" id="account-login-copy">支持浏览器辅助登录、浏览器导入和 cookies.txt 导入，登录状态保存在本机和 Keychain。</p>
             <div class="list" id="account-status-list"></div>
           </div>
         </article>
@@ -3630,8 +3662,15 @@ docker stop wrapper-latest-10022</pre>
       const method = String(session?.login_method || '').trim();
       if (method === 'webview') return '浏览器辅助登录';
       if (method === 'browser-import') return '浏览器导入';
+      if (method === 'cookies-file') return 'cookies.txt 导入';
       if (method === 'saved-session') return '本地会话';
       return method || '未知方式';
+    }
+
+    function loginSourceLabel(session) {
+      if (session?.browser) return session.browser;
+      if (String(session?.login_method || '').trim() === 'cookies-file') return 'cookies.txt 文件';
+      return state.runtime?.native_login_supported ? '浏览器辅助登录' : '浏览器导入';
     }
 
     function syncDownloadWorkspace() {
@@ -3715,8 +3754,8 @@ docker stop wrapper-latest-10022</pre>
         method.textContent = '未登录';
         method.className = 'badge';
         detail.textContent = state.runtime?.native_login_supported
-          ? '请先完成浏览器辅助登录或浏览器导入。'
-          : '请先在本机浏览器登录 Apple Music，再导入浏览器登录态。';
+          ? '请先完成浏览器辅助登录、浏览器导入或 cookies.txt 导入。'
+          : '请先在浏览器登录 Apple Music，再导入浏览器登录态或 cookies.txt。';
         accountList.innerHTML = '<div class="list-item"><div class="muted">当前没有可用会话。</div></div>';
         document.getElementById('setup-login-status').textContent = session?.last_error || '未检测到可用会话。';
         syncDownloadWorkspace();
@@ -3737,7 +3776,7 @@ docker stop wrapper-latest-10022</pre>
 
       const items = [
         ['登录方式', loginMethodLabel(session)],
-        ['浏览器来源', session.browser || (state.runtime?.native_login_supported ? '浏览器辅助登录' : '浏览器导入')],
+        ['登录来源', loginSourceLabel(session)],
         ['Storefront', String(session.storefront || 'unknown').toUpperCase()],
         ['下载元数据语言', currentMetadataLanguage()],
         ['订阅状态', session.active_subscription ? '有效' : '无效'],
@@ -4041,7 +4080,7 @@ docker stop wrapper-latest-10022</pre>
         ? '登录 Apple Music 账号。'
         : runtime.native_login_message;
       document.getElementById('account-login-copy').textContent = runtime.native_login_supported
-        ? '支持浏览器辅助登录和浏览器导入，登录状态保存在本机和 Keychain。'
+        ? '支持浏览器辅助登录、浏览器导入和 cookies.txt 导入，登录状态保存在本机和 Keychain。'
         : runtime.native_login_message;
 
       const outputInputs = [
@@ -4616,6 +4655,24 @@ docker stop wrapper-latest-10022</pre>
       showToast(`已从 ${browser} 导入登录状态`);
     }
 
+    async function importCookiesFromFile(inputId) {
+      const input = document.getElementById(inputId);
+      const file = input.files && input.files[0];
+      if (!file) return;
+      try {
+        const cookiesText = await file.text();
+        const language = readMetadataLanguageValue();
+        const data = await api('/api/auth/import-cookies', {
+          method: 'POST',
+          body: JSON.stringify({ cookies_text: cookiesText, language }),
+        });
+        renderSession(data.session);
+        showToast(`已从 ${file.name} 导入登录状态`);
+      } finally {
+        input.value = '';
+      }
+    }
+
     async function logout() {
       const data = await api('/api/auth/logout', {
         method: 'POST',
@@ -4672,8 +4729,12 @@ docker stop wrapper-latest-10022</pre>
       document.getElementById('network-mode').addEventListener('change', syncNetworkModeControls);
       document.getElementById('login-webview-btn').addEventListener('click', () => runAction(loginWithWebview));
       document.getElementById('browser-import-btn').addEventListener('click', () => runAction(importFromBrowser));
+      document.getElementById('cookies-import-btn').addEventListener('click', () => document.getElementById('cookies-file-input').click());
+      document.getElementById('cookies-file-input').addEventListener('change', () => runAction(() => importCookiesFromFile('cookies-file-input')));
       document.getElementById('setup-login-webview-btn').addEventListener('click', () => runAction(setupLoginWithWebview));
       document.getElementById('setup-browser-import-btn').addEventListener('click', () => runAction(setupImportFromBrowser));
+      document.getElementById('setup-cookies-import-btn').addEventListener('click', () => document.getElementById('setup-cookies-file-input').click());
+      document.getElementById('setup-cookies-file-input').addEventListener('change', () => runAction(() => importCookiesFromFile('setup-cookies-file-input')));
       document.getElementById('setup-select-output-btn').addEventListener('click', () => runAction(() => chooseOutputFolder('setup-output-path')));
       document.getElementById('complete-setup-btn').addEventListener('click', () => runAction(completeSetup));
       document.getElementById('logout-btn').addEventListener('click', () => runAction(logout));

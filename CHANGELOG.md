@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 新增 `cookies.txt` 导入：在首次设置和账号页可直接选择浏览器导出的 Netscape 格式 Cookie 文件完成登录，不再依赖 `browser-cookie3` 读取浏览器数据库。
+- 浏览器导入失败时会展示底层原因，并提示在“系统设置 > 隐私与安全性 > 文件与文件夹”（或“完全磁盘访问权限”）中允许本应用访问其他 App 的数据；同时提示 Chrome/Edge 127+ 的 App-Bound 加密限制，引导改用 `cookies.txt` 导入。
+
 ## 1.1.5 - 2026-10-20
 
 - 合入另一台电脑上的 ALAC 元数据兼容修复：当 `STABLE-VARIANT-ID` 与 `audioAssetMetadata` 键不一致时，按当前音频组匹配，避免下载只报出 `'dktu2l6sm'` 等内部标识。

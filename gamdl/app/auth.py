@@ -29,6 +29,18 @@ KEYRING_UNAVAILABLE_MESSAGE = (
 KEYRING_DELETE_UNAVAILABLE_MESSAGE = (
     "当前系统凭据存储不可用，无法安全清除 Apple Music 登录态。请启用系统钥匙串后重试。"
 )
+COOKIES_IMPORT_MISSING_TOKEN_MESSAGE = (
+    "未在 cookies.txt 中找到 Apple Music 的 \"media-user-token\"。"
+    "请确认文件是 Netscape 格式，且导出时已在 music.apple.com 登录。"
+)
+BROWSER_IMPORT_PERMISSION_HINT = (
+    "请在“系统设置 > 隐私与安全性 > 文件与文件夹”（或“完全磁盘访问权限”）中"
+    "允许本应用访问其他 App 的数据后重试。"
+)
+BROWSER_IMPORT_ENCRYPTION_HINT = (
+    "Chrome/Edge 127 及以上版本使用 App-Bound 加密，浏览器导入可能无法读取 Cookie；"
+    "请改用 cookies.txt 导入。"
+)
 
 
 class StringEnum(str, Enum):
@@ -50,9 +62,46 @@ BROWSER_APP_NAMES = {
 }
 
 
+def _parse_netscape_cookies_text(cookies_text: str) -> list[tuple[str, str, str]]:
+    parsed: list[tuple[str, str, str]] = []
+    for raw_line in cookies_text.splitlines():
+        line = raw_line.strip("\r\n")
+        if not line:
+            continue
+        if line.lstrip().startswith("#") and not line.startswith("#HttpOnly_"):
+            continue
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_") :]
+        fields = line.split("\t")
+        if len(fields) < 7:
+            continue
+        domain, _include_subdomains, _path, _secure, _expires, name, value = fields[:7]
+        parsed.append((domain, name, value))
+    return parsed
+
+
+def _browser_import_failure_hint(exc: Exception) -> str:
+    message = str(exc).lower()
+    hints: list[str] = []
+    if any(
+        signal in message
+        for signal in (
+            "unable to read database",
+            "operation not permitted",
+            "failed to find cookies",
+            "permission",
+        )
+    ):
+        hints.append(BROWSER_IMPORT_PERMISSION_HINT)
+    if any(signal in message for signal in ("decrypt", "v20", "app-bound", "encrypted")):
+        hints.append(BROWSER_IMPORT_ENCRYPTION_HINT)
+    return " ".join(hints)
+
+
 class LoginMethod(StringEnum):
     BROWSER_IMPORT = "browser-import"
     WEBVIEW = "webview"
+    COOKIES_FILE = "cookies-file"
 
 
 @dataclass
@@ -302,14 +351,47 @@ class AuthManager:
         }
         return loaders[browser](domain_name=".apple.com")
 
+    def _extract_token_from_netscape_cookies(self, cookies_text: str) -> str:
+        for domain, name, value in _parse_netscape_cookies_text(cookies_text):
+            if (
+                name == "media-user-token"
+                and _matches_apple_music_cookie_domain(domain)
+                and value.strip()
+            ):
+                return value.strip()
+        raise ValueError(COOKIES_IMPORT_MISSING_TOKEN_MESSAGE)
+
+    def import_from_netscape_cookies(
+        self,
+        cookies_text: str,
+        language: str = "zh-CN",
+    ) -> SessionStatus:
+        logger.info("Importing Apple Music session from cookies.txt")
+        token = self._extract_token_from_netscape_cookies(cookies_text)
+        verified = asyncio.run(self._verify_token(token, language=language))
+        status = self._store_verified_session(
+            token=token,
+            verified=verified,
+            login_method=LoginMethod.COOKIES_FILE,
+            browser=None,
+        )
+        logger.info("Imported session from cookies.txt for storefront %s", status.storefront)
+        return status
+
     def import_from_browser(
         self,
         browser: BrowserType,
         language: str = "zh-CN",
     ) -> SessionStatus:
         logger.info("Importing Apple Music session from %s", browser.value)
-        cookie_jar = self._load_browser_cookies(browser)
-        token = self._extract_token_from_cookie_jar(cookie_jar)
+        try:
+            cookie_jar = self._load_browser_cookies(browser)
+            token = self._extract_token_from_cookie_jar(cookie_jar)
+        except Exception as exc:
+            hint = _browser_import_failure_hint(exc)
+            if hint:
+                raise RuntimeError(f"{exc} {hint}") from exc
+            raise
         verified = asyncio.run(self._verify_token(token, language=language))
         status = self._store_verified_session(
             token=token,
@@ -363,16 +445,21 @@ class AuthManager:
                 return status
             except Exception as exc:
                 last_error = exc
+                logger.debug("Browser import attempt from %s failed: %s", browser.value, exc)
                 time.sleep(poll_interval)
 
         browser_name = BROWSER_APP_NAMES[browser]
         logger.warning(
-            "Timed out waiting for Apple Music login in %s after %s seconds",
+            "Timed out waiting for Apple Music login in %s after %s seconds: %s",
             browser.value,
             timeout,
+            last_error,
         )
+        detail = f"最近一次错误：{last_error}。" if last_error else ""
+        hint = _browser_import_failure_hint(last_error) if last_error else ""
         raise RuntimeError(
             f"已在 {browser_name} 打开 Apple Music 登录页，但在 {timeout} 秒内未检测到可用登录态。"
+            f"{detail}{hint}"
         ) from last_error
 
     def login_with_webview(

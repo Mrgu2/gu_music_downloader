@@ -62,6 +62,19 @@ class FakeAuthManager:
         )
         return self.session
 
+    def import_from_netscape_cookies(self, cookies_text: str, language: str = "zh-CN"):
+        if "media-user-token" not in cookies_text:
+            raise ValueError('未在 cookies.txt 中找到 Apple Music 的 "media-user-token"。')
+        self.session = SessionStatus(
+            connected=True,
+            login_method="cookies-file",
+            browser=None,
+            storefront="us",
+            language=language,
+            active_subscription=True,
+        )
+        return self.session
+
     def login_with_webview(self, browser=None, language: str = "zh-CN"):
         self.session = SessionStatus(
             connected=True,
@@ -381,6 +394,13 @@ class WebGuiHelpersTests(unittest.TestCase):
         self.assertIn('data-theme="warm"', INDEX_HTML)
         self.assertIn('body[data-theme="cool"]', INDEX_HTML)
         self.assertIn("function applyTheme(theme)", INDEX_HTML)
+        self.assertIn('id="cookies-import-btn"', INDEX_HTML)
+        self.assertIn('id="setup-cookies-import-btn"', INDEX_HTML)
+        self.assertIn('id="cookies-file-input"', INDEX_HTML)
+        self.assertIn("/api/auth/import-cookies", INDEX_HTML)
+        self.assertIn("function importCookiesFromFile(inputId)", INDEX_HTML)
+        self.assertIn("if (method === 'cookies-file') return 'cookies.txt 导入';", INDEX_HTML)
+        self.assertIn("允许本应用访问其他 App 的数据", INDEX_HTML)
 
     def test_shell_panels_do_not_blur_fixed_menu_ancestors(self):
         match = re.search(r"\.sidebar, \.main-panel \{(?P<block>.*?)\n    \}", INDEX_HTML, re.S)
@@ -916,6 +936,43 @@ class WebGuiApiTests(unittest.TestCase):
         )
 
         self.assertEqual(data["session"]["language"], "en-US")
+
+    def test_import_cookies_file_stores_session(self):
+        data = self._post_json(
+            "/api/auth/import-cookies",
+            {
+                "cookies_text": (
+                    "# Netscape HTTP Cookie File\n"
+                    ".music.apple.com\tTRUE\t/\tTRUE\t0\tmedia-user-token\tabc\n"
+                )
+            },
+        )
+
+        self.assertTrue(data["session"]["connected"])
+        self.assertEqual(data["session"]["login_method"], "cookies-file")
+        self.assertIsNone(data["session"]["browser"])
+
+    def test_import_cookies_file_uses_configured_metadata_language(self):
+        remembered_path = self.paths.app_support_dir / "remembered"
+        self.server.settings_store.save(
+            {
+                "output_path": str(remembered_path),
+                "language": "zh-HK",
+            }
+        )
+
+        data = self._post_json(
+            "/api/auth/import-cookies",
+            {"cookies_text": "media-user-token\tabc\n"},
+        )
+
+        self.assertEqual(data["session"]["language"], "zh-HK")
+
+    def test_import_cookies_file_rejects_missing_payload(self):
+        status, data = self._post_json_error("/api/auth/import-cookies", {})
+
+        self.assertEqual(status, 400)
+        self.assertIn("cookies.txt", data["error"])
 
     def test_login_webview_rejects_invalid_request_metadata_language(self):
         status, data = self._post_json_error(
